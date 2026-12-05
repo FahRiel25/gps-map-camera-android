@@ -10,6 +10,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Looper
+import android.view.OrientationEventListener
+import android.view.Surface
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -19,6 +21,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,6 +37,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
@@ -155,7 +159,7 @@ fun GpsCameraScreen() {
         }
     }
 
-    // State Kontrol Kamera: Lensa, Flash, Zoom, & Rasio Aspek
+    // State Kontrol Kamera: Lensa, Flash, Zoom, Rasio Aspek, & Sensor Orientasi Fisik
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
     var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_OFF) }
     var aspectMode by remember { mutableStateOf(CameraAspectMode.FULL) }
@@ -165,12 +169,58 @@ fun GpsCameraScreen() {
     var cameraControl by remember { mutableStateOf<CameraControl?>(null) }
     var activeImageCapture by remember { mutableStateOf<ImageCapture?>(null) }
 
+    // Sensor rotasi fisik HP untuk mendeteksi mode Portrait vs Landscape secara otomatis
+    var targetSurfaceRotation by remember { mutableIntStateOf(Surface.ROTATION_0) }
+    var iconRotationDegrees by remember { mutableFloatStateOf(0f) }
+    val animatedIconRotation by animateFloatAsState(targetValue = iconRotationDegrees, label = "iconRotation")
+
+    val isDeviceLandscape = targetSurfaceRotation == Surface.ROTATION_90 ||
+            targetSurfaceRotation == Surface.ROTATION_270
+
+    DisposableEffect(context) {
+        val orientationListener = object : OrientationEventListener(context) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (orientation == ORIENTATION_UNKNOWN) return
+                when (orientation) {
+                    in 45..134 -> {
+                        // HP dimiringkan ke kanan (Landscape terbalik)
+                        targetSurfaceRotation = Surface.ROTATION_270
+                        iconRotationDegrees = -90f
+                    }
+                    in 135..224 -> {
+                        targetSurfaceRotation = Surface.ROTATION_180
+                        iconRotationDegrees = 180f
+                    }
+                    in 225..314 -> {
+                        // HP dimiringkan ke kiri (Landscape standar)
+                        targetSurfaceRotation = Surface.ROTATION_90
+                        iconRotationDegrees = 90f
+                    }
+                    else -> {
+                        // HP tegak (Portrait)
+                        targetSurfaceRotation = Surface.ROTATION_0
+                        iconRotationDegrees = 0f
+                    }
+                }
+            }
+        }
+        if (orientationListener.canDetectOrientation()) {
+            orientationListener.enable()
+        }
+        onDispose {
+            orientationListener.disable()
+        }
+    }
+
+    // Terapkan orientasi fisik terbaru ke ImageCapture agar hasil foto otomatis berputar ke Landscape/Portrait
+    LaunchedEffect(targetSurfaceRotation, activeImageCapture) {
+        activeImageCapture?.targetRotation = targetSurfaceRotation
+    }
+
     val previewView = remember { PreviewView(context) }
 
-    // Bind & Re-bind CameraX setiap kali lensFacing, aspectMode, atau showGalleryScreen berubah
     LaunchedEffect(lensFacing, aspectMode, showGalleryScreen) {
         if (showGalleryScreen) return@LaunchedEffect
-        // Beri jeda 1 frame agar ukuran layout PreviewView selesai diukur setelah perubahan aspectMode
         delay(50)
 
         val cameraProvider = withContext(Dispatchers.IO) {
@@ -192,6 +242,7 @@ fun GpsCameraScreen() {
         val imageCapture = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
             .setTargetAspectRatio(targetAspect)
+            .setTargetRotation(targetSurfaceRotation)
             .build()
         activeImageCapture = imageCapture
 
@@ -302,7 +353,7 @@ fun GpsCameraScreen() {
                 }
             }
     ) {
-        // 1. Live CameraX Preview (Ukuran menyesuaikan mode rasio aspek: Full, 16:9, atau 4:3)
+        // 1. Live CameraX Preview
         val previewModifier = when (aspectMode) {
             CameraAspectMode.FULL -> Modifier.fillMaxSize()
             CameraAspectMode.RATIO_16_9 -> Modifier
@@ -320,7 +371,7 @@ fun GpsCameraScreen() {
             factory = { previewView }
         )
 
-        // 2. Bar Kontrol Atas (Flash, Toggle Rasio Aspek, Zoom Badge, & Switch Kamera)
+        // 2. Bar Kontrol Atas (Flash, Toggle Rasio + Indikator Landscape, Zoom Badge, & Switch Kamera)
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -330,7 +381,6 @@ fun GpsCameraScreen() {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Tombol Flash
             IconButton(
                 onClick = {
                     if (lensFacing == CameraSelector.LENS_FACING_BACK) {
@@ -347,6 +397,7 @@ fun GpsCameraScreen() {
                     .size(42.dp)
                     .clip(CircleShape)
                     .background(Color(0x880F172A))
+                    .rotate(animatedIconRotation)
             ) {
                 val flashIcon = when (flashMode) {
                     ImageCapture.FLASH_MODE_ON -> Icons.Rounded.FlashOn
@@ -360,7 +411,7 @@ fun GpsCameraScreen() {
                 )
             }
 
-            // Tombol Toggle Rasio Aspek (Full / 16:9 / 4:3)
+            // Tombol Toggle Rasio Aspek + Indikator Orientasi Aktif (Portrait / Landscape)
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(20.dp))
@@ -378,19 +429,19 @@ fun GpsCameraScreen() {
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = aspectMode.label,
+                    text = "${aspectMode.label} • ${if (isDeviceLandscape) "Landscape" else "Portrait"}",
                     color = Color.White,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
 
-            // Indikator Zoom Aktif
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(20.dp))
                     .background(Color(0x880F172A))
                     .padding(horizontal = 12.dp, vertical = 7.dp)
+                    .rotate(animatedIconRotation)
             ) {
                 Text(
                     text = String.format(Locale.US, "%.1fx", zoomRatio),
@@ -400,7 +451,6 @@ fun GpsCameraScreen() {
                 )
             }
 
-            // Tombol Switch Kamera Depan/Belakang
             IconButton(
                 onClick = {
                     lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
@@ -413,6 +463,7 @@ fun GpsCameraScreen() {
                     .size(42.dp)
                     .clip(CircleShape)
                     .background(Color(0x880F172A))
+                    .rotate(animatedIconRotation)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Cameraswitch,
@@ -449,7 +500,8 @@ fun GpsCameraScreen() {
                             .clickable {
                                 zoomRatio = preset
                                 cameraControl?.setZoomRatio(preset)
-                            },
+                            }
+                            .rotate(animatedIconRotation),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -535,7 +587,8 @@ fun GpsCameraScreen() {
                         .clip(CircleShape)
                         .background(Color(0x990F172A))
                         .border(2.dp, Color.White, CircleShape)
-                        .clickable { showGalleryScreen = true },
+                        .clickable { showGalleryScreen = true }
+                        .rotate(animatedIconRotation),
                     contentAlignment = Alignment.Center
                 ) {
                     val thumbUri = latestGalleryUri
@@ -561,6 +614,9 @@ fun GpsCameraScreen() {
                         val capture = activeImageCapture ?: return@Button
                         if (isCapturing || pendingCapture != null) return@Button
                         isCapturing = true
+
+                        // Pastikan targetRotation sinkron sebelum tombol dipicu
+                        capture.targetRotation = targetSurfaceRotation
 
                         val isFront = lensFacing == CameraSelector.LENS_FACING_FRONT
                         val snapLat = latitude
@@ -847,7 +903,6 @@ private fun imageProxyToRotatedBitmap(image: ImageProxy, isFrontCamera: Boolean)
     val rotation = image.imageInfo.rotationDegrees
     val cropRect = image.cropRect
 
-    // Potong bitmap sesuai cropRect dari ViewPort agar hasil persis sama dengan layar kamera
     val croppedBitmap = if (
         cropRect.width() > 0 && cropRect.height() > 0 &&
         (cropRect.width() < rawBitmap.width || cropRect.height() < rawBitmap.height)

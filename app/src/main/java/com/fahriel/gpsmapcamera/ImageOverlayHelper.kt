@@ -29,14 +29,15 @@ object ImageOverlayHelper {
         val canvas = Canvas(resultBitmap)
         val width = resultBitmap.width.toFloat()
         val height = resultBitmap.height.toFloat()
+        val shortSide = minOf(width, height)
 
         val hasNote = stampData.projectNote.isNotBlank()
-        val margin = width * 0.032f
+        val margin = shortSide * 0.032f
 
-        // Tinggi kotak watermark dikalkulasi berdasarkan lebar foto agar konsisten di rasio Full, 16:9, maupun 4:3
-        val targetBoxHeight = if (hasNote) width * 0.34f else width * 0.28f
-        val boxHeight = targetBoxHeight.coerceAtMost(height * 0.26f)
-        val boxBottom = height - (width * 0.032f)
+        // Tinggi kotak watermark dikalkulasi berdasarkan sisi terpendek agar pas di Portrait maupun Landscape
+        val targetBoxHeight = if (hasNote) shortSide * 0.34f else shortSide * 0.28f
+        val boxHeight = targetBoxHeight.coerceAtMost(height * 0.30f)
+        val boxBottom = height - (shortSide * 0.032f)
         val boxTop = boxBottom - boxHeight
 
         // 1. Background gelap semi-transparan dengan sudut membulat
@@ -58,25 +59,25 @@ object ImageOverlayHelper {
             canvas.drawBitmap(scaledMap, mapLeft, mapTop, null)
         }
 
-        // 3. Siapkan TextPaint untuk Alamat, Catatan Proyek, & Koordinat
+        // 3. Siapkan TextPaint berbasis shortSide agar teks tidak kebesaran saat foto landscape
         val textLeft = mapLeft + mapSize + padding
         val textMaxWidth = (width - margin - padding - textLeft).toInt().coerceAtLeast(100)
 
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = width * 0.029f
+            textSize = shortSide * 0.029f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
 
         val notePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#FACC15")
-            textSize = width * 0.025f
+            textSize = shortSide * 0.025f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
 
         val detailPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#E2E8F0")
-            textSize = width * 0.023f
+            textSize = shortSide * 0.023f
         }
 
         val captureDate = Date(stampData.timestampMillis)
@@ -86,7 +87,6 @@ object ImageOverlayHelper {
         canvas.save()
         canvas.translate(textLeft, mapTop)
 
-        // Render Alamat (maksimal 2 baris)
         val addressLayout = StaticLayout.Builder
             .obtain(stampData.address, 0, stampData.address.length, titlePaint, textMaxWidth)
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
@@ -96,7 +96,6 @@ object ImageOverlayHelper {
 
         var offsetY = addressLayout.height + (padding * 0.35f)
 
-        // Render Catatan Proyek jika diisi
         if (hasNote) {
             val formattedNote = "Catatan: ${stampData.projectNote.trim()}"
             val noteLayout = StaticLayout.Builder
@@ -112,7 +111,6 @@ object ImageOverlayHelper {
             offsetY += noteLayout.height + (padding * 0.35f)
         }
 
-        // Render Koordinat & Waktu
         val metaText = "$coordText\n$currentTime"
         val metaLayout = StaticLayout.Builder
             .obtain(metaText, 0, metaText.length, detailPaint, textMaxWidth)
