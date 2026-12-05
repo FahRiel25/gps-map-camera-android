@@ -31,9 +31,10 @@ object ImageOverlayHelper {
         val height = resultBitmap.height.toFloat()
 
         val hasNote = stampData.projectNote.isNotBlank()
-        val margin = width * 0.03f
-        val boxHeight = if (hasNote) height * 0.23f else height * 0.20f
-        val boxBottom = height - (height * 0.025f)
+        val margin = width * 0.035f
+        // Proporsi tinggi kotak yang pas untuk rasio full portrait (16:9 / 20:9)
+        val boxHeight = if (hasNote) height * 0.17f else height * 0.145f
+        val boxBottom = height - (height * 0.02f)
         val boxTop = boxBottom - boxHeight
 
         // 1. Background gelap semi-transparan dengan sudut membulat
