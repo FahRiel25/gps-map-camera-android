@@ -2,10 +2,12 @@ package com.fahriel.gpsmapcamera
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.location.Geocoder
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Looper
@@ -27,9 +29,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.FlashAuto
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -117,6 +121,12 @@ fun GpsCameraScreen() {
     var miniMapBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isCapturing by remember { mutableStateOf(false) }
 
+    // State Catatan Proyek & Thumbnail Preview Foto Terakhir
+    var projectNote by remember { mutableStateOf("") }
+    var showNoteDialog by remember { mutableStateOf(false) }
+    var lastCapturedBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var lastCapturedUri by remember { mutableStateOf<Uri?>(null) }
+
     // State Kontrol Kamera: Lensa, Flash, dan Zoom
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
     var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_OFF) }
@@ -154,14 +164,12 @@ fun GpsCameraScreen() {
             )
             cameraControl = camera.cameraControl
 
-            // Ambil rentang zoom dari sensor kamera aktif & reset ke 1.0x
             val zoomState = camera.cameraInfo.zoomState.value
             minZoomRatio = zoomState?.minZoomRatio ?: 1f
             maxZoomRatio = zoomState?.maxZoomRatio ?: 4f
             zoomRatio = 1f
             camera.cameraControl.setZoomRatio(1f)
 
-            // Matikan flash otomatis saat beralih ke kamera depan
             if (lensFacing == CameraSelector.LENS_FACING_FRONT) {
                 flashMode = ImageCapture.FLASH_MODE_OFF
             }
@@ -171,7 +179,6 @@ fun GpsCameraScreen() {
         }
     }
 
-    // Sinkronisasi mode flash saat tombol flash ditekan
     LaunchedEffect(flashMode) {
         imageCapture.flashMode = flashMode
     }
@@ -210,11 +217,51 @@ fun GpsCameraScreen() {
         }
     }
 
+    // Dialog Input Catatan Proyek
+    if (showNoteDialog) {
+        var tempNote by remember { mutableStateOf(projectNote) }
+        AlertDialog(
+            onDismissRequest = { showNoteDialog = false },
+            title = { Text("Catatan Proyek / Keterangan") },
+            text = {
+                OutlinedTextField(
+                    value = tempNote,
+                    onValueChange = { tempNote = it },
+                    placeholder = { Text("Contoh: Pemasangan ODP Blok B") },
+                    singleLine = false,
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    projectNote = tempNote.trim()
+                    showNoteDialog = false
+                }) {
+                    Text("Simpan")
+                }
+            },
+            dismissButton = {
+                if (projectNote.isNotEmpty()) {
+                    TextButton(onClick = {
+                        projectNote = ""
+                        showNoteDialog = false
+                    }) {
+                        Text("Hapus", color = Color(0xFFEF4444))
+                    }
+                } else {
+                    TextButton(onClick = { showNoteDialog = false }) {
+                        Text("Batal")
+                    }
+                }
+            }
+        )
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            // Mendukung Pinch-to-Zoom langsung pada layar kamera
             .pointerInput(minZoomRatio, maxZoomRatio) {
                 detectTransformGestures { _, _, zoomChange, _ ->
                     val updatedZoom = (zoomRatio * zoomChange).coerceIn(minZoomRatio, maxZoomRatio)
@@ -229,7 +276,7 @@ fun GpsCameraScreen() {
             factory = { previewView }
         )
 
-        // 2. Bar Kontrol Atas (Flash & Switch Kamera)
+        // 2. Bar Kontrol Atas (Flash, Zoom Badge, & Switch Kamera)
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -239,7 +286,6 @@ fun GpsCameraScreen() {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Tombol Mode Flash (Nonaktif saat kamera depan)
             IconButton(
                 onClick = {
                     if (lensFacing == CameraSelector.LENS_FACING_BACK) {
@@ -269,7 +315,6 @@ fun GpsCameraScreen() {
                 )
             }
 
-            // Indikator Rasio Zoom Aktif
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(20.dp))
@@ -284,7 +329,6 @@ fun GpsCameraScreen() {
                 )
             }
 
-            // Tombol Switch Kamera Depan / Belakang
             IconButton(
                 onClick = {
                     lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
@@ -306,7 +350,7 @@ fun GpsCameraScreen() {
             }
         }
 
-        // 3. Kontrol Bawah: Preset Zoom, Kartu GPS Overlay, & Tombol Jepret
+        // 3. Kontrol Bawah: Preset Zoom, Kartu GPS Overlay, & Baris Shutter
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -349,12 +393,13 @@ fun GpsCameraScreen() {
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Kartu Informasi Lokasi Live
+            // Kartu Informasi Lokasi Live (Bisa diketuk untuk ubah catatan proyek)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(Color(0xB80F172A))
+                    .clickable { showNoteDialog = true }
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -389,6 +434,17 @@ fun GpsCameraScreen() {
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (projectNote.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Catatan: $projectNote",
+                            color = Color(0xFFFACC15),
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = String.format(Locale.US, "Lat: %.6f, Long: %.6f", latitude, longitude),
@@ -408,55 +464,131 @@ fun GpsCameraScreen() {
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            // Tombol Shutter Kamera
-            Button(
-                onClick = {
-                    if (isCapturing) return@Button
-                    isCapturing = true
+            // Baris Bawah: [Thumbnail Preview Terakhir] --- [Tombol Shutter] --- [Tombol Catatan Proyek]
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // 1. Tombol Thumbnail Preview Foto Terakhir
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x990F172A))
+                        .border(2.dp, Color.White, CircleShape)
+                        .clickable {
+                            val uri = lastCapturedUri
+                            if (uri != null) {
+                                val intent = Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(uri, "image/*")
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(intent)
+                            } else {
+                                Toast.makeText(context, "Belum ada foto yang diambil", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    val thumb = lastCapturedBitmap
+                    if (thumb != null) {
+                        Image(
+                            bitmap = thumb.asImageBitmap(),
+                            contentDescription = "Preview Foto Terakhir",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.PhotoLibrary,
+                            contentDescription = "Galeri",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
 
-                    val isFront = lensFacing == CameraSelector.LENS_FACING_FRONT
+                // 2. Tombol Shutter Kamera Utama
+                Button(
+                    onClick = {
+                        if (isCapturing) return@Button
+                        isCapturing = true
 
-                    imageCapture.takePicture(
-                        ContextCompat.getMainExecutor(context),
-                        object : ImageCapture.OnImageCapturedCallback() {
-                            override fun onCaptureSuccess(image: ImageProxy) {
-                                val processedBitmap = imageProxyToRotatedBitmap(image, isFrontCamera = isFront)
-                                image.close()
+                        val isFront = lensFacing == CameraSelector.LENS_FACING_FRONT
 
-                                coroutineScope.launch(Dispatchers.Default) {
-                                    val stampData = LocationStampData(
-                                        latitude = latitude,
-                                        longitude = longitude,
-                                        address = address,
-                                        mapBitmap = miniMapBitmap
-                                    )
-                                    val finalPhoto = ImageOverlayHelper.burnWatermarkToPhoto(processedBitmap, stampData)
-                                    val saved = ImageOverlayHelper.saveBitmapToGallery(context, finalPhoto)
+                        imageCapture.takePicture(
+                            ContextCompat.getMainExecutor(context),
+                            object : ImageCapture.OnImageCapturedCallback() {
+                                override fun onCaptureSuccess(image: ImageProxy) {
+                                    val processedBitmap = imageProxyToRotatedBitmap(image, isFrontCamera = isFront)
+                                    image.close()
 
-                                    withContext(Dispatchers.Main) {
-                                        isCapturing = false
-                                        val msg = if (saved) "Foto tersimpan di Pictures/GPSMapCamera" else "Gagal menyimpan foto"
-                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    coroutineScope.launch(Dispatchers.Default) {
+                                        val stampData = LocationStampData(
+                                            latitude = latitude,
+                                            longitude = longitude,
+                                            address = address,
+                                            projectNote = projectNote,
+                                            mapBitmap = miniMapBitmap
+                                        )
+                                        val finalPhoto = ImageOverlayHelper.burnWatermarkToPhoto(processedBitmap, stampData)
+                                        val savedUri = ImageOverlayHelper.saveBitmapToGallery(context, finalPhoto)
+
+                                        // Buat thumbnail ringan agar memori UI tetap hemat
+                                        val thumbWidth = 160
+                                        val thumbHeight = (finalPhoto.height * (thumbWidth.toFloat() / finalPhoto.width)).toInt()
+                                        val thumbBitmap = Bitmap.createScaledBitmap(finalPhoto, thumbWidth, thumbHeight, true)
+
+                                        withContext(Dispatchers.Main) {
+                                            isCapturing = false
+                                            if (savedUri != null) {
+                                                lastCapturedUri = savedUri
+                                                lastCapturedBitmap = thumbBitmap
+                                                Toast.makeText(context, "Foto tersimpan di Pictures/GPSMapCamera", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                Toast.makeText(context, "Gagal menyimpan foto", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
                                     }
                                 }
-                            }
 
-                            override fun onError(exception: ImageCaptureException) {
-                                isCapturing = false
-                                Toast.makeText(context, "Gagal memotret: ${exception.message}", Toast.LENGTH_SHORT).show()
+                                override fun onError(exception: ImageCaptureException) {
+                                    isCapturing = false
+                                    Toast.makeText(context, "Gagal memotret: ${exception.message}", Toast.LENGTH_SHORT).show()
+                                }
                             }
-                        }
+                        )
+                    },
+                    modifier = Modifier
+                        .size(72.dp)
+                        .border(4.dp, Color.White, CircleShape),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isCapturing) Color.Gray else Color(0xFFEF4444)
+                    ),
+                    contentPadding = PaddingValues(0.dp)
+                ) {}
+
+                // 3. Tombol Input Catatan Proyek
+                IconButton(
+                    onClick = { showNoteDialog = true },
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(if (projectNote.isNotBlank()) Color(0xCCFACC15) else Color(0x990F172A))
+                        .border(2.dp, Color.White, CircleShape)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.EditNote,
+                        contentDescription = "Catatan Proyek",
+                        tint = if (projectNote.isNotBlank()) Color(0xFF0F172A) else Color.White,
+                        modifier = Modifier.size(26.dp)
                     )
-                },
-                modifier = Modifier
-                    .size(72.dp)
-                    .border(4.dp, Color.White, CircleShape),
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isCapturing) Color.Gray else Color(0xFFEF4444)
-                ),
-                contentPadding = PaddingValues(0.dp)
-            ) {}
+                }
+            }
         }
     }
 }
@@ -466,7 +598,6 @@ private fun imageProxyToRotatedBitmap(image: ImageProxy, isFrontCamera: Boolean)
     val rotation = image.imageInfo.rotationDegrees
     val matrix = Matrix().apply {
         if (rotation != 0) postRotate(rotation.toFloat())
-        // Balik horizontal khusus kamera depan agar hasil foto tidak mirror/terbalik
         if (isFrontCamera) postScale(-1f, 1f)
     }
     return Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true)
