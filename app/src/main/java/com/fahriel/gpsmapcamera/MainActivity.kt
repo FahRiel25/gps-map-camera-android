@@ -296,30 +296,42 @@ fun GpsCameraScreen() {
     // Update GPS Real-Time
     DisposableEffect(Unit) {
         val fusedLocationClient = LocationServices.getFusedLocationProviderClient(context)
-        val locationRequest = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 4000L)
-            .setMinUpdateDistanceMeters(5f)
+        val locationRequest = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2000L)
+            .setMinUpdateIntervalMillis(1000L)
+            .setMinUpdateDistanceMeters(2f)
             .build()
+
+        fun applyNewLocation(loc: android.location.Location) {
+            latitude = loc.latitude
+            longitude = loc.longitude
+
+            coroutineScope.launch {
+                val details = LocationDetailsHelper.resolveLocationDetails(context, loc.latitude, loc.longitude)
+                headerTitle = details.headerTitle
+                address = details.fullAddress
+                plusCode = details.plusCode
+
+                val mapBmp = OsmMapHelper.fetchMiniMapWithPin(loc.latitude, loc.longitude)
+                if (mapBmp != null) miniMapBitmap = mapBmp
+            }
+        }
 
         val locationCallback = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
                 val loc = result.lastLocation ?: return
-                latitude = loc.latitude
-                longitude = loc.longitude
-
-                coroutineScope.launch {
-                    val details = LocationDetailsHelper.resolveLocationDetails(context, loc.latitude, loc.longitude)
-                    headerTitle = details.headerTitle
-                    address = details.fullAddress
-                    plusCode = details.plusCode
-
-                    val mapBmp = OsmMapHelper.fetchMiniMapWithPin(loc.latitude, loc.longitude)
-                    if (mapBmp != null) miniMapBitmap = mapBmp
-                }
+                applyNewLocation(loc)
             }
         }
 
         @SuppressLint("MissingPermission")
         fun startUpdates() {
+            // 1. Ambil lokasi terakhir dari cache sistem secara instan saat kamera dibuka
+            fusedLocationClient.lastLocation.addOnSuccessListener { cachedLoc ->
+                if (cachedLoc != null) {
+                    applyNewLocation(cachedLoc)
+                }
+            }
+            // 2. Jalankan pelacakan aktif real-time
             fusedLocationClient.requestLocationUpdates(locationRequest, locationCallback, Looper.getMainLooper())
         }
         startUpdates()
