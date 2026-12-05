@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import androidx.exifinterface.media.ExifInterface
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -17,6 +18,7 @@ data class LocationStampData(
     val longitude: Double,
     val address: String,
     val projectNote: String = "",
+    val timestampMillis: Long = System.currentTimeMillis(),
     val mapBitmap: Bitmap?
 )
 
@@ -64,7 +66,7 @@ object ImageOverlayHelper {
         }
 
         val notePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#FACC15") // Kuning terang agar mudah terbaca
+            color = Color.parseColor("#FACC15")
             textSize = width * 0.025f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
@@ -74,7 +76,8 @@ object ImageOverlayHelper {
             textSize = width * 0.023f
         }
 
-        val currentTime = SimpleDateFormat("dd MMM yyyy • HH:mm:ss 'WIB'", Locale("id", "ID")).format(Date())
+        val captureDate = Date(stampData.timestampMillis)
+        val currentTime = SimpleDateFormat("dd MMM yyyy • HH:mm:ss 'WIB'", Locale("id", "ID")).format(captureDate)
         val coordText = String.format(Locale.US, "Lat %.6f, Long %.6f", stampData.latitude, stampData.longitude)
 
         canvas.save()
@@ -122,10 +125,17 @@ object ImageOverlayHelper {
     }
 
     /**
-     * Menyimpan hasil foto ke MediaStore (Pictures/GPSMapCamera) dan mengembalikan Uri file-nya.
+     * Menyimpan hasil foto ke MediaStore (Pictures/GPSMapCamera) sekaligus menyematkan
+     * metadata EXIF GPS (Latitude, Longitude, DateTimeOriginal) ke header file JPG.
      */
-    fun saveBitmapToGallery(context: Context, bitmap: Bitmap): Uri? {
-        val filename = "GPS_CAM_${System.currentTimeMillis()}.jpg"
+    fun saveBitmapToGallery(
+        context: Context,
+        bitmap: Bitmap,
+        latitude: Double,
+        longitude: Double,
+        timestampMillis: Long = System.currentTimeMillis()
+    ): Uri? {
+        val filename = "GPS_CAM_$timestampMillis.jpg"
         val contentValues = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
@@ -139,9 +149,30 @@ object ImageOverlayHelper {
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues) ?: return null
 
         return try {
+            // 1. Tulis stream gambar JPG
             resolver.openOutputStream(uri)?.use { stream ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 95, stream)
             }
+
+            // 2. Sematkan metadata EXIF GPS & Timestamp langsung ke file JPG
+            resolver.openFileDescriptor(uri, "rw")?.use { pfd ->
+                val exif = ExifInterface(pfd.fileDescriptor)
+                if (latitude != 0.0 || longitude != 0.0) {
+                    exif.setLatLong(latitude, longitude)
+                }
+
+                val exifDateFormat = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US)
+                val formattedExifDate = exifDateFormat.format(Date(timestampMillis))
+                exif.setAttribute(ExifInterface.TAG_DATETIME, formattedExifDate)
+                exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, formattedExifDate)
+                exif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, formattedExifDate)
+                exif.setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, "+07:00")
+                exif.setAttribute(ExifInterface.TAG_MAKE, Build.MANUFACTURER)
+                exif.setAttribute(ExifInterface.TAG_MODEL, Build.MODEL)
+                exif.saveAttributes()
+            }
+
+            // 3. Publikasikan file ke Galeri
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 contentValues.clear()
                 contentValues.put(MediaStore.MediaColumns.IS_PENDING, 0)

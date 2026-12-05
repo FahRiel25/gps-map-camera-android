@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.Looper
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -52,6 +53,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.*
+
+private data class PendingPhotoCapture(
+    val rawBitmap: Bitmap,
+    val latitude: Double,
+    val longitude: Double,
+    val address: String,
+    val mapBitmap: Bitmap?
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -118,14 +127,14 @@ fun GpsCameraScreen() {
     var address by remember { mutableStateOf("Mencari sinyal GPS...") }
     var miniMapBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isCapturing by remember { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
 
-    // State Catatan Proyek & Galeri In-App
-    var projectNote by remember { mutableStateOf("") }
-    var showNoteDialog by remember { mutableStateOf(false) }
+    // State Post-Capture Note & Galeri In-App
+    var pendingCapture by remember { mutableStateOf<PendingPhotoCapture?>(null) }
+    var stickyProjectNote by remember { mutableStateOf("") }
     var latestGalleryUri by remember { mutableStateOf<Uri?>(null) }
     var showGalleryScreen by remember { mutableStateOf(false) }
 
-    // Muat thumbnail foto terbaru dari folder GPSMapCamera saat pertama kali dibuka
     LaunchedEffect(hasPermissions) {
         if (hasPermissions) {
             val existingPhotos = loadGpsCameraPhotos(context)
@@ -148,7 +157,6 @@ fun GpsCameraScreen() {
             .build()
     }
 
-    // Bind & Re-bind CameraX setiap kali lensFacing berubah atau kembali dari layar galeri
     LaunchedEffect(lensFacing, showGalleryScreen) {
         if (showGalleryScreen) return@LaunchedEffect
         val cameraProvider = withContext(Dispatchers.IO) {
@@ -224,7 +232,6 @@ fun GpsCameraScreen() {
         }
     }
 
-    // Tampilkan Layar Galeri Grid jika tombol thumbnail diketuk
     if (showGalleryScreen) {
         GpsGalleryScreen(
             onBackToCamera = { showGalleryScreen = false },
@@ -235,56 +242,17 @@ fun GpsCameraScreen() {
         return
     }
 
-    // Dialog Input Catatan Proyek
-    if (showNoteDialog) {
-        var tempNote by remember { mutableStateOf(projectNote) }
-        AlertDialog(
-            onDismissRequest = { showNoteDialog = false },
-            title = { Text("Catatan Proyek / Keterangan") },
-            text = {
-                OutlinedTextField(
-                    value = tempNote,
-                    onValueChange = { tempNote = it },
-                    placeholder = { Text("Contoh: Pemasangan ODP Blok B") },
-                    singleLine = false,
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    projectNote = tempNote.trim()
-                    showNoteDialog = false
-                }) {
-                    Text("Simpan")
-                }
-            },
-            dismissButton = {
-                if (projectNote.isNotEmpty()) {
-                    TextButton(onClick = {
-                        projectNote = ""
-                        showNoteDialog = false
-                    }) {
-                        Text("Hapus", color = Color(0xFFEF4444))
-                    }
-                } else {
-                    TextButton(onClick = { showNoteDialog = false }) {
-                        Text("Batal")
-                    }
-                }
-            }
-        )
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(minZoomRatio, maxZoomRatio) {
-                detectTransformGestures { _, _, zoomChange, _ ->
-                    val updatedZoom = (zoomRatio * zoomChange).coerceIn(minZoomRatio, maxZoomRatio)
-                    zoomRatio = updatedZoom
-                    cameraControl?.setZoomRatio(updatedZoom)
+            .pointerInput(minZoomRatio, maxZoomRatio, pendingCapture) {
+                if (pendingCapture == null) {
+                    detectTransformGestures { _, _, zoomChange, _ ->
+                        val updatedZoom = (zoomRatio * zoomChange).coerceIn(minZoomRatio, maxZoomRatio)
+                        zoomRatio = updatedZoom
+                        cameraControl?.setZoomRatio(updatedZoom)
+                    }
                 }
             }
     ) {
@@ -377,7 +345,6 @@ fun GpsCameraScreen() {
                 .padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Tombol Cepat Preset Zoom (1x, 2x, 3x)
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
@@ -411,13 +378,11 @@ fun GpsCameraScreen() {
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Kartu Informasi Lokasi Live
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(Color(0xB80F172A))
-                    .clickable { showNoteDialog = true }
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -452,17 +417,6 @@ fun GpsCameraScreen() {
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (projectNote.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "Catatan: $projectNote",
-                            color = Color(0xFFFACC15),
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = String.format(Locale.US, "Lat: %.6f, Long: %.6f", latitude, longitude),
@@ -482,7 +436,6 @@ fun GpsCameraScreen() {
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            // Baris Bawah: [Thumbnail Galeri Grid] --- [Tombol Shutter] --- [Tombol Catatan Proyek]
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -490,7 +443,6 @@ fun GpsCameraScreen() {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // 1. Tombol Thumbnail Buka Galeri Grid In-App
                 Box(
                     modifier = Modifier
                         .size(52.dp)
@@ -518,17 +470,16 @@ fun GpsCameraScreen() {
                     }
                 }
 
-                // 2. Tombol Shutter Kamera Utama
                 Button(
                     onClick = {
-                        if (isCapturing) return@Button
+                        if (isCapturing || pendingCapture != null) return@Button
                         isCapturing = true
 
                         val isFront = lensFacing == CameraSelector.LENS_FACING_FRONT
                         val snapLat = latitude
                         val snapLon = longitude
                         val snapAddr = address
-                        val snapNote = projectNote
+                        val snapMap = miniMapBitmap
 
                         imageCapture.takePicture(
                             ContextCompat.getMainExecutor(context),
@@ -537,27 +488,14 @@ fun GpsCameraScreen() {
                                     val processedBitmap = imageProxyToRotatedBitmap(image, isFrontCamera = isFront)
                                     image.close()
 
-                                    coroutineScope.launch(Dispatchers.Default) {
-                                        val stampData = LocationStampData(
-                                            latitude = snapLat,
-                                            longitude = snapLon,
-                                            address = snapAddr,
-                                            projectNote = snapNote,
-                                            mapBitmap = miniMapBitmap
-                                        )
-                                        val finalPhoto = ImageOverlayHelper.burnWatermarkToPhoto(processedBitmap, stampData)
-                                        val savedUri = ImageOverlayHelper.saveBitmapToGallery(context, finalPhoto)
-
-                                        withContext(Dispatchers.Main) {
-                                            isCapturing = false
-                                            if (savedUri != null) {
-                                                latestGalleryUri = savedUri
-                                                Toast.makeText(context, "Foto tersimpan! Ketuk thumbnail untuk buka galeri", Toast.LENGTH_SHORT).show()
-                                            } else {
-                                                Toast.makeText(context, "Gagal menyimpan foto", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    }
+                                    isCapturing = false
+                                    pendingCapture = PendingPhotoCapture(
+                                        rawBitmap = processedBitmap,
+                                        latitude = snapLat,
+                                        longitude = snapLon,
+                                        address = snapAddr,
+                                        mapBitmap = snapMap
+                                    )
                                 }
 
                                 override fun onError(exception: ImageCaptureException) {
@@ -577,21 +515,240 @@ fun GpsCameraScreen() {
                     contentPadding = PaddingValues(0.dp)
                 ) {}
 
-                // 3. Tombol Input Catatan Proyek
-                IconButton(
-                    onClick = { showNoteDialog = true },
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(CircleShape)
-                        .background(if (projectNote.isNotBlank()) Color(0xCCFACC15) else Color(0x990F172A))
-                        .border(2.dp, Color.White, CircleShape)
+                Spacer(modifier = Modifier.size(52.dp))
+            }
+        }
+
+        // 4. Layar Konfirmasi & Input Catatan Proyek Pasca-Pengambilan Gambar
+        val activePending = pendingCapture
+        if (activePending != null) {
+            BackHandler(enabled = !isSaving) {
+                pendingCapture = null
+            }
+
+            PostCaptureNoteOverlay(
+                pending = activePending,
+                initialNote = stickyProjectNote,
+                isSaving = isSaving,
+                onRetake = {
+                    if (!isSaving) pendingCapture = null
+                },
+                onConfirmSave = { finalNote, keepNoteForNext ->
+                    if (isSaving) return@PostCaptureNoteOverlay
+                    isSaving = true
+                    stickyProjectNote = if (keepNoteForNext) finalNote else ""
+
+                    coroutineScope.launch(Dispatchers.Default) {
+                        val captureTimestamp = System.currentTimeMillis()
+                        val stampData = LocationStampData(
+                            latitude = activePending.latitude,
+                            longitude = activePending.longitude,
+                            address = activePending.address,
+                            projectNote = finalNote,
+                            timestampMillis = captureTimestamp,
+                            mapBitmap = activePending.mapBitmap
+                        )
+                        val watermarkedPhoto = ImageOverlayHelper.burnWatermarkToPhoto(
+                            activePending.rawBitmap,
+                            stampData
+                        )
+                        val savedUri = ImageOverlayHelper.saveBitmapToGallery(
+                            context = context,
+                            bitmap = watermarkedPhoto,
+                            latitude = activePending.latitude,
+                            longitude = activePending.longitude,
+                            timestampMillis = captureTimestamp
+                        )
+
+                        withContext(Dispatchers.Main) {
+                            isSaving = false
+                            pendingCapture = null
+                            if (savedUri != null) {
+                                latestGalleryUri = savedUri
+                                Toast.makeText(context, "Foto & EXIF GPS tersimpan!", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "Gagal menyimpan foto", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun PostCaptureNoteOverlay(
+    pending: PendingPhotoCapture,
+    initialNote: String,
+    isSaving: Boolean,
+    onRetake: () -> Unit,
+    onConfirmSave: (note: String, keepForNext: Boolean) -> Unit
+) {
+    var noteInput by remember { mutableStateOf(initialNote) }
+    var keepForNext by remember { mutableStateOf(initialNote.isNotEmpty()) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF090D16))
+            .imePadding()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = onRetake,
+                    enabled = !isSaving,
+                    colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFF87171))
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.EditNote,
-                        contentDescription = "Catatan Proyek",
-                        tint = if (projectNote.isNotBlank()) Color(0xFF0F172A) else Color.White,
-                        modifier = Modifier.size(26.dp)
-                    )
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Foto Ulang", fontWeight = FontWeight.SemiBold)
+                }
+
+                Text(
+                    text = "Detail Dokumentasi",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp
+                )
+
+                Spacer(modifier = Modifier.width(88.dp))
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    bitmap = pending.rawBitmap.asImageBitmap(),
+                    contentDescription = "Hasil Jepretan",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xFF0F172A))
+                    .padding(16.dp)
+            ) {
+                Text(
+                    text = "Catatan Proyek / Keterangan (Opsional)",
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedTextField(
+                    value = noteInput,
+                    onValueChange = { noteInput = it },
+                    placeholder = {
+                        Text(
+                            "Kosongkan jika tanpa catatan, atau tulis keterangan...",
+                            color = Color(0xFF64748B),
+                            fontSize = 13.sp
+                        )
+                    },
+                    singleLine = false,
+                    maxLines = 2,
+                    enabled = !isSaving,
+                    trailingIcon = {
+                        if (noteInput.isNotEmpty() && !isSaving) {
+                            IconButton(onClick = { noteInput = "" }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Clear,
+                                    contentDescription = "Hapus teks",
+                                    tint = Color(0xFF94A3B8)
+                                )
+                            }
+                        }
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = Color(0xFFFACC15),
+                        unfocusedBorderColor = Color(0xFF334155),
+                        cursorColor = Color(0xFFFACC15)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (noteInput.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                            .clickable(enabled = !isSaving) { keepForNext = !keepForNext },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = keepForNext,
+                            onCheckedChange = { keepForNext = it },
+                            enabled = !isSaving,
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = Color(0xFFFACC15),
+                                checkmarkColor = Color(0xFF0F172A)
+                            )
+                        )
+                        Text(
+                            text = "Gunakan catatan ini untuk foto berikutnya",
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 12.sp
+                        )
+                    }
+                } else {
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+
+                Button(
+                    onClick = { onConfirmSave(noteInput.trim(), keepForNext) },
+                    enabled = !isSaving,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF22C55E),
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    if (isSaving) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text("Menyimpan Watermark...", fontWeight = FontWeight.Bold)
+                    } else {
+                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (noteInput.isBlank()) "Simpan Tanpa Catatan" else "Simpan dengan Catatan",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }

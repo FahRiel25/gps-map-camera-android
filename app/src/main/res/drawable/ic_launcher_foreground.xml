@@ -1,0 +1,27 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Bodi Kamera Putih -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M32,40h8l4,-5h20l4,5h8c3.3,0 6,2.7 6,6v24c0,3.3 -2.7,6 -6,6H32c-3.3,0 -6,-2.7 -6,-6V46C26,42.7 28.7,40 32,40z" />
+
+    <!-- Ring Lensa Kamera -->
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M54,58m-13,0a13,13 0,1 1,26 0a13,13 0,1 1,-26 0" />
+
+    <!-- Pin Lokasi GPS Merah di Tengah Lensa -->
+    <path
+        android:fillColor="#EF4444"
+        android:pathData="M54,48c-4.4,0 -8,3.5 -8,7.8c0,5.6 8,13.2 8,13.2s8,-7.6 8,-13.2C62,51.5 58.4,48 54,48z" />
+
+    <!-- Titik Putih di Dalam Pin -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,55.5m-2.6,0a2.6,2.6 0,1 1,5.2 0a2.6,2.6 0,1 1,-5.2 0" />
+</vector>
