@@ -49,10 +49,23 @@ import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.google.android.gms.location.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.*
+
+private enum class CameraAspectMode(val label: String) {
+    FULL("Full"),
+    RATIO_16_9("16:9"),
+    RATIO_4_3("4:3");
+
+    fun next(): CameraAspectMode = when (this) {
+        FULL -> RATIO_16_9
+        RATIO_16_9 -> RATIO_4_3
+        RATIO_4_3 -> FULL
+    }
+}
 
 private data class PendingPhotoCapture(
     val rawBitmap: Bitmap,
@@ -142,33 +155,46 @@ fun GpsCameraScreen() {
         }
     }
 
-    // State Kontrol Kamera: Lensa, Flash, dan Zoom
+    // State Kontrol Kamera: Lensa, Flash, Zoom, & Rasio Aspek
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
     var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_OFF) }
+    var aspectMode by remember { mutableStateOf(CameraAspectMode.FULL) }
     var zoomRatio by remember { mutableFloatStateOf(1f) }
     var minZoomRatio by remember { mutableFloatStateOf(1f) }
     var maxZoomRatio by remember { mutableFloatStateOf(4f) }
     var cameraControl by remember { mutableStateOf<CameraControl?>(null) }
+    var activeImageCapture by remember { mutableStateOf<ImageCapture?>(null) }
 
     val previewView = remember { PreviewView(context) }
-    val imageCapture = remember {
-        ImageCapture.Builder()
-            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-            .setTargetAspectRatio(AspectRatio.RATIO_16_9)
-            .build()
-    }
 
-    LaunchedEffect(lensFacing, showGalleryScreen) {
+    // Bind & Re-bind CameraX setiap kali lensFacing, aspectMode, atau showGalleryScreen berubah
+    LaunchedEffect(lensFacing, aspectMode, showGalleryScreen) {
         if (showGalleryScreen) return@LaunchedEffect
+        // Beri jeda 1 frame agar ukuran layout PreviewView selesai diukur setelah perubahan aspectMode
+        delay(50)
+
         val cameraProvider = withContext(Dispatchers.IO) {
             ProcessCameraProvider.getInstance(context).get()
         }
+
+        val targetAspect = when (aspectMode) {
+            CameraAspectMode.FULL, CameraAspectMode.RATIO_16_9 -> AspectRatio.RATIO_16_9
+            CameraAspectMode.RATIO_4_3 -> AspectRatio.RATIO_4_3
+        }
+
         val preview = Preview.Builder()
-            .setTargetAspectRatio(AspectRatio.RATIO_16_9)
+            .setTargetAspectRatio(targetAspect)
             .build()
             .also {
                 it.surfaceProvider = previewView.surfaceProvider
             }
+
+        val imageCapture = ImageCapture.Builder()
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .setTargetAspectRatio(targetAspect)
+            .build()
+        activeImageCapture = imageCapture
+
         val cameraSelector = CameraSelector.Builder()
             .requireLensFacing(lensFacing)
             .build()
@@ -176,7 +202,6 @@ fun GpsCameraScreen() {
         try {
             cameraProvider.unbindAll()
 
-            // Sinkronkan bidang tangkap foto dengan tampilan layar penuh (Full Portrait)
             val viewPort = previewView.viewPort
             val camera = if (viewPort != null) {
                 val useCaseGroup = UseCaseGroup.Builder()
@@ -216,7 +241,7 @@ fun GpsCameraScreen() {
     }
 
     LaunchedEffect(flashMode) {
-        imageCapture.flashMode = flashMode
+        activeImageCapture?.flashMode = flashMode
     }
 
     // Update GPS Real-Time
@@ -277,22 +302,35 @@ fun GpsCameraScreen() {
                 }
             }
     ) {
-        // 1. Live CameraX Preview
+        // 1. Live CameraX Preview (Ukuran menyesuaikan mode rasio aspek: Full, 16:9, atau 4:3)
+        val previewModifier = when (aspectMode) {
+            CameraAspectMode.FULL -> Modifier.fillMaxSize()
+            CameraAspectMode.RATIO_16_9 -> Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth()
+                .aspectRatio(9f / 16f)
+            CameraAspectMode.RATIO_4_3 -> Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth()
+                .aspectRatio(3f / 4f)
+        }
+
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            modifier = previewModifier,
             factory = { previewView }
         )
 
-        // 2. Bar Kontrol Atas (Flash, Zoom Badge, & Switch Kamera)
+        // 2. Bar Kontrol Atas (Flash, Toggle Rasio Aspek, Zoom Badge, & Switch Kamera)
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // Tombol Flash
             IconButton(
                 onClick = {
                     if (lensFacing == CameraSelector.LENS_FACING_BACK) {
@@ -306,7 +344,7 @@ fun GpsCameraScreen() {
                     }
                 },
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(42.dp)
                     .clip(CircleShape)
                     .background(Color(0x880F172A))
             ) {
@@ -322,20 +360,47 @@ fun GpsCameraScreen() {
                 )
             }
 
+            // Tombol Toggle Rasio Aspek (Full / 16:9 / 4:3)
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0x880F172A))
+                    .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(20.dp))
+                    .clickable { aspectMode = aspectMode.next() }
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AspectRatio,
+                    contentDescription = "Rasio Aspek",
+                    tint = Color(0xFFFACC15),
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = aspectMode.label,
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            // Indikator Zoom Aktif
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(20.dp))
                     .background(Color(0x880F172A))
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
             ) {
                 Text(
                     text = String.format(Locale.US, "%.1fx", zoomRatio),
                     color = Color.White,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
                 )
             }
 
+            // Tombol Switch Kamera Depan/Belakang
             IconButton(
                 onClick = {
                     lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
@@ -345,7 +410,7 @@ fun GpsCameraScreen() {
                     }
                 },
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(42.dp)
                     .clip(CircleShape)
                     .background(Color(0x880F172A))
             ) {
@@ -493,6 +558,7 @@ fun GpsCameraScreen() {
 
                 Button(
                     onClick = {
+                        val capture = activeImageCapture ?: return@Button
                         if (isCapturing || pendingCapture != null) return@Button
                         isCapturing = true
 
@@ -502,7 +568,7 @@ fun GpsCameraScreen() {
                         val snapAddr = address
                         val snapMap = miniMapBitmap
 
-                        imageCapture.takePicture(
+                        capture.takePicture(
                             ContextCompat.getMainExecutor(context),
                             object : ImageCapture.OnImageCapturedCallback() {
                                 override fun onCaptureSuccess(image: ImageProxy) {
@@ -779,11 +845,29 @@ private fun PostCaptureNoteOverlay(
 private fun imageProxyToRotatedBitmap(image: ImageProxy, isFrontCamera: Boolean): Bitmap {
     val rawBitmap = image.toBitmap()
     val rotation = image.imageInfo.rotationDegrees
+    val cropRect = image.cropRect
+
+    // Potong bitmap sesuai cropRect dari ViewPort agar hasil persis sama dengan layar kamera
+    val croppedBitmap = if (
+        cropRect.width() > 0 && cropRect.height() > 0 &&
+        (cropRect.width() < rawBitmap.width || cropRect.height() < rawBitmap.height)
+    ) {
+        Bitmap.createBitmap(
+            rawBitmap,
+            cropRect.left.coerceAtLeast(0),
+            cropRect.top.coerceAtLeast(0),
+            cropRect.width().coerceAtMost(rawBitmap.width - cropRect.left),
+            cropRect.height().coerceAtMost(rawBitmap.height - cropRect.top)
+        )
+    } else {
+        rawBitmap
+    }
+
     val matrix = Matrix().apply {
         if (rotation != 0) postRotate(rotation.toFloat())
         if (isFrontCamera) postScale(-1f, 1f)
     }
-    return Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true)
+    return Bitmap.createBitmap(croppedBitmap, 0, 0, croppedBitmap.width, croppedBitmap.height, matrix, true)
 }
 
 @Suppress("DEPRECATION")
@@ -796,7 +880,7 @@ private suspend fun resolveAddress(context: android.content.Context, lat: Double
                 geocoder.getFromLocation(lat, lon, 1) { addresses ->
                     resultAddr = addresses.firstOrNull()?.getAddressLine(0)
                 }
-                kotlinx.coroutines.delay(400)
+                delay(400)
                 resultAddr
             } else {
                 geocoder.getFromLocation(lat, lon, 1)?.firstOrNull()?.getAddressLine(0)

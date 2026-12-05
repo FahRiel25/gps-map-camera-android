@@ -31,10 +31,12 @@ object ImageOverlayHelper {
         val height = resultBitmap.height.toFloat()
 
         val hasNote = stampData.projectNote.isNotBlank()
-        val margin = width * 0.035f
-        // Proporsi tinggi kotak yang pas untuk rasio full portrait (16:9 / 20:9)
-        val boxHeight = if (hasNote) height * 0.17f else height * 0.145f
-        val boxBottom = height - (height * 0.02f)
+        val margin = width * 0.032f
+
+        // Tinggi kotak watermark dikalkulasi berdasarkan lebar foto agar konsisten di rasio Full, 16:9, maupun 4:3
+        val targetBoxHeight = if (hasNote) width * 0.34f else width * 0.28f
+        val boxHeight = targetBoxHeight.coerceAtMost(height * 0.26f)
+        val boxBottom = height - (width * 0.032f)
         val boxTop = boxBottom - boxHeight
 
         // 1. Background gelap semi-transparan dengan sudut membulat
@@ -125,10 +127,6 @@ object ImageOverlayHelper {
         return resultBitmap
     }
 
-    /**
-     * Menyimpan hasil foto ke MediaStore (Pictures/GPSMapCamera) sekaligus menyematkan
-     * metadata EXIF GPS (Latitude, Longitude, DateTimeOriginal) ke header file JPG.
-     */
     fun saveBitmapToGallery(
         context: Context,
         bitmap: Bitmap,
@@ -150,12 +148,10 @@ object ImageOverlayHelper {
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues) ?: return null
 
         return try {
-            // 1. Tulis stream gambar JPG
             resolver.openOutputStream(uri)?.use { stream ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 95, stream)
             }
 
-            // 2. Sematkan metadata EXIF GPS & Timestamp langsung ke file JPG
             resolver.openFileDescriptor(uri, "rw")?.use { pfd ->
                 val exif = ExifInterface(pfd.fileDescriptor)
                 if (latitude != 0.0 || longitude != 0.0) {
@@ -173,7 +169,6 @@ object ImageOverlayHelper {
                 exif.saveAttributes()
             }
 
-            // 3. Publikasikan file ke Galeri
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 contentValues.clear()
                 contentValues.put(MediaStore.MediaColumns.IS_PENDING, 0)
