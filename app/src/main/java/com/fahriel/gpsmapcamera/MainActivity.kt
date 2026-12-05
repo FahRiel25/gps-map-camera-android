@@ -5,7 +5,6 @@ import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
-import android.location.Geocoder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -75,7 +74,9 @@ private data class PendingPhotoCapture(
     val rawBitmap: Bitmap,
     val latitude: Double,
     val longitude: Double,
+    val headerTitle: String,
     val address: String,
+    val plusCode: String,
     val mapBitmap: Bitmap?
 )
 
@@ -138,10 +139,12 @@ fun GpsCameraScreen() {
         return
     }
 
-    // State Lokasi & Peta Mini
+    // State Lokasi, Plus Code, & Peta Mini
     var latitude by remember { mutableDoubleStateOf(0.0) }
     var longitude by remember { mutableDoubleStateOf(0.0) }
+    var headerTitle by remember { mutableStateOf("Mencari wilayah...") }
     var address by remember { mutableStateOf("Mencari sinyal GPS...") }
+    var plusCode by remember { mutableStateOf("--------") }
     var miniMapBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isCapturing by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
@@ -159,7 +162,7 @@ fun GpsCameraScreen() {
         }
     }
 
-    // State Kontrol Kamera: Lensa, Flash, Zoom, Rasio Aspek, & Sensor Orientasi Fisik
+    // State Kontrol Kamera & Sensor Orientasi Fisik
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
     var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_OFF) }
     var aspectMode by remember { mutableStateOf(CameraAspectMode.FULL) }
@@ -169,7 +172,6 @@ fun GpsCameraScreen() {
     var cameraControl by remember { mutableStateOf<CameraControl?>(null) }
     var activeImageCapture by remember { mutableStateOf<ImageCapture?>(null) }
 
-    // Sensor rotasi fisik HP untuk mendeteksi mode Portrait vs Landscape secara otomatis
     var targetSurfaceRotation by remember { mutableIntStateOf(Surface.ROTATION_0) }
     var iconRotationDegrees by remember { mutableFloatStateOf(0f) }
     val animatedIconRotation by animateFloatAsState(targetValue = iconRotationDegrees, label = "iconRotation")
@@ -183,7 +185,6 @@ fun GpsCameraScreen() {
                 if (orientation == ORIENTATION_UNKNOWN) return
                 when (orientation) {
                     in 45..134 -> {
-                        // HP dimiringkan ke kanan (Landscape terbalik)
                         targetSurfaceRotation = Surface.ROTATION_270
                         iconRotationDegrees = -90f
                     }
@@ -192,12 +193,10 @@ fun GpsCameraScreen() {
                         iconRotationDegrees = 180f
                     }
                     in 225..314 -> {
-                        // HP dimiringkan ke kiri (Landscape standar)
                         targetSurfaceRotation = Surface.ROTATION_90
                         iconRotationDegrees = 90f
                     }
                     else -> {
-                        // HP tegak (Portrait)
                         targetSurfaceRotation = Surface.ROTATION_0
                         iconRotationDegrees = 0f
                     }
@@ -212,7 +211,6 @@ fun GpsCameraScreen() {
         }
     }
 
-    // Terapkan orientasi fisik terbaru ke ImageCapture agar hasil foto otomatis berputar ke Landscape/Portrait
     LaunchedEffect(targetSurfaceRotation, activeImageCapture) {
         activeImageCapture?.targetRotation = targetSurfaceRotation
     }
@@ -309,8 +307,10 @@ fun GpsCameraScreen() {
                 longitude = loc.longitude
 
                 coroutineScope.launch {
-                    val resolvedAddress = resolveAddress(context, loc.latitude, loc.longitude)
-                    if (resolvedAddress != null) address = resolvedAddress
+                    val details = LocationDetailsHelper.resolveLocationDetails(context, loc.latitude, loc.longitude)
+                    headerTitle = details.headerTitle
+                    address = details.fullAddress
+                    plusCode = details.plusCode
 
                     val mapBmp = OsmMapHelper.fetchMiniMapWithPin(loc.latitude, loc.longitude)
                     if (mapBmp != null) miniMapBitmap = mapBmp
@@ -371,7 +371,7 @@ fun GpsCameraScreen() {
             factory = { previewView }
         )
 
-        // 2. Bar Kontrol Atas (Flash, Toggle Rasio + Indikator Landscape, Zoom Badge, & Switch Kamera)
+        // 2. Bar Kontrol Atas
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -411,7 +411,6 @@ fun GpsCameraScreen() {
                 )
             }
 
-            // Tombol Toggle Rasio Aspek + Indikator Orientasi Aktif (Portrait / Landscape)
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(20.dp))
@@ -473,7 +472,7 @@ fun GpsCameraScreen() {
             }
         }
 
-        // 3. Kontrol Bawah: Preset Zoom, Kartu GPS Overlay, & Baris Shutter
+        // 3. Kontrol Bawah: Preset Zoom, Kartu GPS Overlay (Format Baru), & Baris Shutter
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -514,19 +513,20 @@ fun GpsCameraScreen() {
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
+            // Kartu Informasi Lokasi Live (Format 5 Baris sesuai Referensi)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(Color(0xB80F172A))
-                    .padding(12.dp),
+                    .padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
-                        .size(84.dp)
+                        .size(92.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(Color.DarkGray),
                     contentAlignment = Alignment.Center
@@ -544,35 +544,51 @@ fun GpsCameraScreen() {
                     }
                 }
 
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(10.dp))
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = address,
+                        text = headerTitle,
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = address,
+                        color = Color(0xFFE2E8F0),
+                        fontSize = 10.5.sp,
+                        lineHeight = 13.sp,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = String.format(Locale.US, "Lat: %.6f, Long: %.6f", latitude, longitude),
+                        text = String.format(Locale.US, "Lat %.6f° Long %.6f°", latitude, longitude),
                         color = Color(0xFFCBD5E1),
-                        fontSize = 11.sp
+                        fontSize = 10.sp
+                    )
+                    Text(
+                        text = "Plus Code : $plusCode",
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 10.sp
                     )
                     val timeNow = remember(latitude, longitude) {
-                        SimpleDateFormat("dd MMM yyyy • HH:mm 'WIB'", Locale("id", "ID")).format(Date())
+                        SimpleDateFormat("dd MMM yyyy • HH:mm 'GMT' XXX", Locale("id", "ID")).apply {
+                            timeZone = TimeZone.getTimeZone("Asia/Jakarta")
+                        }.format(Date())
                     }
                     Text(
                         text = timeNow,
                         color = Color(0xFF94A3B8),
-                        fontSize = 11.sp
+                        fontSize = 10.sp
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             Row(
                 modifier = Modifier
@@ -615,13 +631,14 @@ fun GpsCameraScreen() {
                         if (isCapturing || pendingCapture != null) return@Button
                         isCapturing = true
 
-                        // Pastikan targetRotation sinkron sebelum tombol dipicu
                         capture.targetRotation = targetSurfaceRotation
 
                         val isFront = lensFacing == CameraSelector.LENS_FACING_FRONT
                         val snapLat = latitude
                         val snapLon = longitude
+                        val snapHeader = headerTitle
                         val snapAddr = address
+                        val snapPlusCode = plusCode
                         val snapMap = miniMapBitmap
 
                         capture.takePicture(
@@ -636,7 +653,9 @@ fun GpsCameraScreen() {
                                         rawBitmap = processedBitmap,
                                         latitude = snapLat,
                                         longitude = snapLon,
+                                        headerTitle = snapHeader,
                                         address = snapAddr,
+                                        plusCode = snapPlusCode,
                                         mapBitmap = snapMap
                                     )
                                 }
@@ -686,7 +705,9 @@ fun GpsCameraScreen() {
                         val stampData = LocationStampData(
                             latitude = activePending.latitude,
                             longitude = activePending.longitude,
+                            headerTitle = activePending.headerTitle,
                             address = activePending.address,
+                            plusCode = activePending.plusCode,
                             projectNote = finalNote,
                             timestampMillis = captureTimestamp,
                             mapBitmap = activePending.mapBitmap
@@ -924,23 +945,3 @@ private fun imageProxyToRotatedBitmap(image: ImageProxy, isFrontCamera: Boolean)
     }
     return Bitmap.createBitmap(croppedBitmap, 0, 0, croppedBitmap.width, croppedBitmap.height, matrix, true)
 }
-
-@Suppress("DEPRECATION")
-private suspend fun resolveAddress(context: android.content.Context, lat: Double, lon: Double): String? =
-    withContext(Dispatchers.IO) {
-        try {
-            val geocoder = Geocoder(context, Locale("id", "ID"))
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                var resultAddr: String? = null
-                geocoder.getFromLocation(lat, lon, 1) { addresses ->
-                    resultAddr = addresses.firstOrNull()?.getAddressLine(0)
-                }
-                delay(400)
-                resultAddr
-            } else {
-                geocoder.getFromLocation(lat, lon, 1)?.firstOrNull()?.getAddressLine(0)
-            }
-        } catch (e: Exception) {
-            null
-        }
-    }

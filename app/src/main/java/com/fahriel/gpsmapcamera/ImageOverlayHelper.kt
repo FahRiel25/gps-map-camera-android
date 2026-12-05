@@ -16,7 +16,9 @@ import java.util.*
 data class LocationStampData(
     val latitude: Double,
     val longitude: Double,
+    val headerTitle: String,
     val address: String,
+    val plusCode: String,
     val projectNote: String = "",
     val timestampMillis: Long = System.currentTimeMillis(),
     val mapBitmap: Bitmap?
@@ -32,12 +34,12 @@ object ImageOverlayHelper {
         val shortSide = minOf(width, height)
 
         val hasNote = stampData.projectNote.isNotBlank()
-        val margin = shortSide * 0.032f
+        val margin = shortSide * 0.030f
 
-        // Tinggi kotak watermark dikalkulasi berdasarkan sisi terpendek agar pas di Portrait maupun Landscape
-        val targetBoxHeight = if (hasNote) shortSide * 0.34f else shortSide * 0.28f
-        val boxHeight = targetBoxHeight.coerceAtMost(height * 0.30f)
-        val boxBottom = height - (shortSide * 0.032f)
+        // Tinggi kotak disesuaikan agar menampung Header + Alamat + Lat/Long + Plus Code + GMT +07:00
+        val targetBoxHeight = if (hasNote) shortSide * 0.42f else shortSide * 0.36f
+        val boxHeight = targetBoxHeight.coerceAtMost(height * 0.34f)
+        val boxBottom = height - (shortSide * 0.030f)
         val boxTop = boxBottom - boxHeight
 
         // 1. Background gelap semi-transparan dengan sudut membulat
@@ -46,10 +48,10 @@ object ImageOverlayHelper {
             style = Paint.Style.FILL
         }
         val rect = RectF(margin, boxTop, width - margin, boxBottom)
-        canvas.drawRoundRect(rect, 28f, 28f, bgPaint)
+        canvas.drawRoundRect(rect, 26f, 26f, bgPaint)
 
         // 2. Tempel Mini Map di sisi kiri dalam kartu
-        val padding = boxHeight * 0.10f
+        val padding = boxHeight * 0.08f
         val mapSize = (boxHeight - (padding * 2)).toInt()
         val mapLeft = margin + padding
         val mapTop = boxTop + padding
@@ -59,69 +61,91 @@ object ImageOverlayHelper {
             canvas.drawBitmap(scaledMap, mapLeft, mapTop, null)
         }
 
-        // 3. Siapkan TextPaint berbasis shortSide agar teks tidak kebesaran saat foto landscape
-        val textLeft = mapLeft + mapSize + padding
+        // 3. Siapkan TextPaint sesuai referensi visual
+        val textLeft = mapLeft + mapSize + (padding * 1.1f)
         val textMaxWidth = (width - margin - padding - textLeft).toInt().coerceAtLeast(100)
 
-        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        val headerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = shortSide * 0.029f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-
-        val notePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#FACC15")
-            textSize = shortSide * 0.025f
+            textSize = shortSide * 0.033f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
 
         val detailPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#E2E8F0")
+            color = Color.parseColor("#F1F5F9")
             textSize = shortSide * 0.023f
         }
 
+        val notePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FACC15")
+            textSize = shortSide * 0.023f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+
         val captureDate = Date(stampData.timestampMillis)
-        val currentTime = SimpleDateFormat("dd MMM yyyy • HH:mm:ss 'WIB'", Locale("id", "ID")).format(captureDate)
-        val coordText = String.format(Locale.US, "Lat %.6f, Long %.6f", stampData.latitude, stampData.longitude)
+        val timeFormat = SimpleDateFormat("dd MMM yyyy • HH:mm:ss 'GMT' XXX", Locale("id", "ID")).apply {
+            timeZone = TimeZone.getTimeZone("Asia/Jakarta")
+        }
+        val currentTime = timeFormat.format(captureDate)
+        val coordText = String.format(Locale.US, "Lat %.6f° Long %.6f°", stampData.latitude, stampData.longitude)
+        val plusCodeText = "Plus Code : ${stampData.plusCode}"
 
         canvas.save()
         canvas.translate(textLeft, mapTop)
 
+        // Baris 1: Judul Wilayah Besar & Bold (contoh: "Kecamatan Pangkur, Jawa Timur, Indonesia")
+        val headerLayout = StaticLayout.Builder
+            .obtain(stampData.headerTitle, 0, stampData.headerTitle.length, headerPaint, textMaxWidth)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setMaxLines(1)
+            .build()
+        headerLayout.draw(canvas)
+
+        var offsetY = headerLayout.height + (padding * 0.25f)
+
+        // Baris 2-3: Alamat Lengkap (maksimal 2 baris)
         val addressLayout = StaticLayout.Builder
-            .obtain(stampData.address, 0, stampData.address.length, titlePaint, textMaxWidth)
+            .obtain(stampData.address, 0, stampData.address.length, detailPaint, textMaxWidth)
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
             .setMaxLines(2)
+            .setLineSpacing(3f, 1.0f)
             .build()
+        canvas.save()
+        canvas.translate(0f, offsetY)
         addressLayout.draw(canvas)
+        canvas.restore()
 
-        var offsetY = addressLayout.height + (padding * 0.35f)
+        offsetY += addressLayout.height + (padding * 0.25f)
 
+        // Baris 4-6: Lat/Long°, Plus Code, & Waktu GMT +07:00
+        val metaText = "$coordText\n$plusCodeText\n$currentTime"
+        val metaLayout = StaticLayout.Builder
+            .obtain(metaText, 0, metaText.length, detailPaint, textMaxWidth)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setLineSpacing(4f, 1.0f)
+            .build()
+        canvas.save()
+        canvas.translate(0f, offsetY)
+        metaLayout.draw(canvas)
+        canvas.restore()
+
+        offsetY += metaLayout.height + (padding * 0.25f)
+
+        // Baris Opsional: Catatan Proyek jika diisi
         if (hasNote) {
             val formattedNote = "Catatan: ${stampData.projectNote.trim()}"
             val noteLayout = StaticLayout.Builder
                 .obtain(formattedNote, 0, formattedNote.length, notePaint, textMaxWidth)
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                .setMaxLines(2)
+                .setMaxLines(1)
                 .build()
             canvas.save()
             canvas.translate(0f, offsetY)
             noteLayout.draw(canvas)
             canvas.restore()
-
-            offsetY += noteLayout.height + (padding * 0.35f)
         }
 
-        val metaText = "$coordText\n$currentTime"
-        val metaLayout = StaticLayout.Builder
-            .obtain(metaText, 0, metaText.length, detailPaint, textMaxWidth)
-            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .setLineSpacing(5f, 1.0f)
-            .build()
-
-        canvas.translate(0f, offsetY)
-        metaLayout.draw(canvas)
         canvas.restore()
-
         return resultBitmap
     }
 
