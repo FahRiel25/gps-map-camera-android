@@ -2,7 +2,6 @@ package com.fahriel.gpsmapcamera
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
@@ -13,7 +12,6 @@ import android.os.Bundle
 import android.os.Looper
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -35,10 +33,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -49,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import coil.compose.AsyncImage
 import com.google.android.gms.location.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -73,6 +70,19 @@ fun GpsCameraScreen() {
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
 
+    val requiredPermissions = remember {
+        buildList {
+            add(Manifest.permission.CAMERA)
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.READ_MEDIA_IMAGES)
+            } else {
+                add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+        }.toTypedArray()
+    }
+
     var hasPermissions by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED &&
@@ -89,24 +99,14 @@ fun GpsCameraScreen() {
 
     LaunchedEffect(Unit) {
         if (!hasPermissions) {
-            permissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.CAMERA,
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION
-                )
-            )
+            permissionLauncher.launch(requiredPermissions)
         }
     }
 
     if (!hasPermissions) {
         Box(modifier = Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-            Button(onClick = {
-                permissionLauncher.launch(
-                    arrayOf(Manifest.permission.CAMERA, Manifest.permission.ACCESS_FINE_LOCATION)
-                )
-            }) {
-                Text("Izinkan Kamera & Lokasi GPS")
+            Button(onClick = { permissionLauncher.launch(requiredPermissions) }) {
+                Text("Izinkan Kamera, Lokasi GPS & Galeri")
             }
         }
         return
@@ -119,14 +119,19 @@ fun GpsCameraScreen() {
     var miniMapBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isCapturing by remember { mutableStateOf(false) }
 
-    // State Catatan Proyek & Preview Foto In-App
+    // State Catatan Proyek & Galeri In-App
     var projectNote by remember { mutableStateOf("") }
     var showNoteDialog by remember { mutableStateOf(false) }
-    var lastCapturedBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var lastCapturedFullBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var lastCapturedUri by remember { mutableStateOf<Uri?>(null) }
-    var lastCapturedCaption by remember { mutableStateOf("") }
-    var showPhotoPreview by remember { mutableStateOf(false) }
+    var latestGalleryUri by remember { mutableStateOf<Uri?>(null) }
+    var showGalleryScreen by remember { mutableStateOf(false) }
+
+    // Muat thumbnail foto terbaru dari folder GPSMapCamera saat pertama kali dibuka
+    LaunchedEffect(hasPermissions) {
+        if (hasPermissions) {
+            val existingPhotos = loadGpsCameraPhotos(context)
+            latestGalleryUri = existingPhotos.firstOrNull()?.uri
+        }
+    }
 
     // State Kontrol Kamera: Lensa, Flash, dan Zoom
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
@@ -143,8 +148,9 @@ fun GpsCameraScreen() {
             .build()
     }
 
-    // Bind & Re-bind CameraX setiap kali lensFacing berubah
-    LaunchedEffect(lensFacing) {
+    // Bind & Re-bind CameraX setiap kali lensFacing berubah atau kembali dari layar galeri
+    LaunchedEffect(lensFacing, showGalleryScreen) {
+        if (showGalleryScreen) return@LaunchedEffect
         val cameraProvider = withContext(Dispatchers.IO) {
             ProcessCameraProvider.getInstance(context).get()
         }
@@ -218,6 +224,17 @@ fun GpsCameraScreen() {
         }
     }
 
+    // Tampilkan Layar Galeri Grid jika tombol thumbnail diketuk
+    if (showGalleryScreen) {
+        GpsGalleryScreen(
+            onBackToCamera = { showGalleryScreen = false },
+            onPhotosUpdated = { updatedList ->
+                latestGalleryUri = updatedList.firstOrNull()?.uri
+            }
+        )
+        return
+    }
+
     // Dialog Input Catatan Proyek
     if (showNoteDialog) {
         var tempNote by remember { mutableStateOf(projectNote) }
@@ -263,13 +280,11 @@ fun GpsCameraScreen() {
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(minZoomRatio, maxZoomRatio, showPhotoPreview) {
-                if (!showPhotoPreview) {
-                    detectTransformGestures { _, _, zoomChange, _ ->
-                        val updatedZoom = (zoomRatio * zoomChange).coerceIn(minZoomRatio, maxZoomRatio)
-                        zoomRatio = updatedZoom
-                        cameraControl?.setZoomRatio(updatedZoom)
-                    }
+            .pointerInput(minZoomRatio, maxZoomRatio) {
+                detectTransformGestures { _, _, zoomChange, _ ->
+                    val updatedZoom = (zoomRatio * zoomChange).coerceIn(minZoomRatio, maxZoomRatio)
+                    zoomRatio = updatedZoom
+                    cameraControl?.setZoomRatio(updatedZoom)
                 }
             }
     ) {
@@ -467,7 +482,7 @@ fun GpsCameraScreen() {
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            // Baris Bawah: [Thumbnail Preview In-App] --- [Tombol Shutter] --- [Tombol Catatan Proyek]
+            // Baris Bawah: [Thumbnail Galeri Grid] --- [Tombol Shutter] --- [Tombol Catatan Proyek]
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -475,34 +490,28 @@ fun GpsCameraScreen() {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // 1. Tombol Thumbnail Buka Preview In-App
+                // 1. Tombol Thumbnail Buka Galeri Grid In-App
                 Box(
                     modifier = Modifier
                         .size(52.dp)
                         .clip(CircleShape)
                         .background(Color(0x990F172A))
                         .border(2.dp, Color.White, CircleShape)
-                        .clickable {
-                            if (lastCapturedFullBitmap != null && lastCapturedUri != null) {
-                                showPhotoPreview = true
-                            } else {
-                                Toast.makeText(context, "Belum ada foto yang diambil", Toast.LENGTH_SHORT).show()
-                            }
-                        },
+                        .clickable { showGalleryScreen = true },
                     contentAlignment = Alignment.Center
                 ) {
-                    val thumb = lastCapturedBitmap
-                    if (thumb != null) {
-                        Image(
-                            bitmap = thumb.asImageBitmap(),
-                            contentDescription = "Preview Foto Terakhir",
+                    val thumbUri = latestGalleryUri
+                    if (thumbUri != null) {
+                        AsyncImage(
+                            model = thumbUri,
+                            contentDescription = "Galeri Foto GPS",
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop
                         )
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.PhotoLibrary,
-                            contentDescription = "Preview",
+                            contentDescription = "Galeri",
                             tint = Color.White,
                             modifier = Modifier.size(24.dp)
                         )
@@ -539,25 +548,11 @@ fun GpsCameraScreen() {
                                         val finalPhoto = ImageOverlayHelper.burnWatermarkToPhoto(processedBitmap, stampData)
                                         val savedUri = ImageOverlayHelper.saveBitmapToGallery(context, finalPhoto)
 
-                                        val thumbWidth = 160
-                                        val thumbHeight = (finalPhoto.height * (thumbWidth.toFloat() / finalPhoto.width)).toInt()
-                                        val thumbBitmap = Bitmap.createScaledBitmap(finalPhoto, thumbWidth, thumbHeight, true)
-
-                                        val shareText = buildString {
-                                            if (snapNote.isNotBlank()) append("Catatan: $snapNote\n")
-                                            append("Lokasi: $snapAddr\n")
-                                            append(String.format(Locale.US, "Koordinat: %.6f, %.6f\n", snapLat, snapLon))
-                                            append(String.format(Locale.US, "Maps: https://maps.google.com/?q=%.6f,%.6f", snapLat, snapLon))
-                                        }
-
                                         withContext(Dispatchers.Main) {
                                             isCapturing = false
                                             if (savedUri != null) {
-                                                lastCapturedUri = savedUri
-                                                lastCapturedBitmap = thumbBitmap
-                                                lastCapturedFullBitmap = finalPhoto
-                                                lastCapturedCaption = shareText
-                                                Toast.makeText(context, "Foto tersimpan! Ketuk thumbnail untuk melihat & share", Toast.LENGTH_SHORT).show()
+                                                latestGalleryUri = savedUri
+                                                Toast.makeText(context, "Foto tersimpan! Ketuk thumbnail untuk buka galeri", Toast.LENGTH_SHORT).show()
                                             } else {
                                                 Toast.makeText(context, "Gagal menyimpan foto", Toast.LENGTH_SHORT).show()
                                             }
@@ -598,163 +593,6 @@ fun GpsCameraScreen() {
                         modifier = Modifier.size(26.dp)
                     )
                 }
-            }
-        }
-
-        // 4. Layar Full-Screen Preview Foto In-App + Tombol Share & Hapus
-        val previewBitmap = lastCapturedFullBitmap
-        val previewUri = lastCapturedUri
-        if (showPhotoPreview && previewBitmap != null && previewUri != null) {
-            BackHandler { showPhotoPreview = false }
-            InAppPhotoPreviewOverlay(
-                bitmap = previewBitmap,
-                onClose = { showPhotoPreview = false },
-                onShare = {
-                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "image/jpeg"
-                        putExtra(Intent.EXTRA_STREAM, previewUri)
-                        putExtra(Intent.EXTRA_TEXT, lastCapturedCaption)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    context.startActivity(Intent.createChooser(shareIntent, "Bagikan Foto GPS via"))
-                },
-                onDelete = {
-                    try {
-                        context.contentResolver.delete(previewUri, null, null)
-                        lastCapturedUri = null
-                        lastCapturedBitmap = null
-                        lastCapturedFullBitmap = null
-                        showPhotoPreview = false
-                        Toast.makeText(context, "Foto dihapus dari galeri", Toast.LENGTH_SHORT).show()
-                    } catch (e: Exception) {
-                        Toast.makeText(context, "Gagal menghapus foto", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            )
-        }
-    }
-}
-
-@Composable
-private fun InAppPhotoPreviewOverlay(
-    bitmap: Bitmap,
-    onClose: () -> Unit,
-    onShare: () -> Unit,
-    onDelete: () -> Unit
-) {
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-    ) {
-        // Gambar Full-Screen dengan Pinch-to-Zoom & Geser
-        Image(
-            bitmap = bitmap.asImageBitmap(),
-            contentDescription = "Hasil Foto GPS",
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(Unit) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        val newScale = (scale * zoom).coerceIn(1f, 4f)
-                        scale = newScale
-                        offset = if (newScale > 1f) {
-                            Offset(offset.x + pan.x, offset.y + pan.y)
-                        } else {
-                            Offset.Zero
-                        }
-                    }
-                }
-                .graphicsLayer(
-                    scaleX = scale,
-                    scaleY = scale,
-                    translationX = offset.x,
-                    translationY = offset.y
-                )
-        )
-
-        // Top Bar: Tombol Kembali & Reset Zoom
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .background(Color(0x99000000))
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(
-                onClick = onClose,
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(Color(0x881E293B))
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Tutup Preview",
-                    tint = Color.White
-                )
-            }
-
-            Text(
-                text = "Preview Hasil Foto",
-                color = Color.White,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 15.sp
-            )
-
-            // Placeholder penyeimbang posisi tengah
-            Spacer(modifier = Modifier.size(42.dp))
-        }
-
-        // Bottom Bar: Tombol Hapus & Tombol Bagikan (WhatsApp, dll.)
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .background(Color(0xB80F172A))
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OutlinedButton(
-                onClick = onDelete,
-                modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFF87171)),
-                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF87171)),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = "Hapus",
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Hapus")
-            }
-
-            Button(
-                onClick = onShare,
-                modifier = Modifier.weight(1.4f),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFF22C55E),
-                    contentColor = Color.White
-                ),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Share,
-                    contentDescription = "Bagikan",
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Bagikan (WA / Lainnya)", fontWeight = FontWeight.Bold)
             }
         }
     }
